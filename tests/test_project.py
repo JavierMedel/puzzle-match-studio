@@ -1,6 +1,8 @@
 """Exercise the persisted review workflow in an isolated SQLite database."""
 
 import time
+import cv2 as cv
+import numpy as np
 from fastapi.testclient import TestClient
 from backend import main, example
 
@@ -78,11 +80,26 @@ def test_project_lifecycle(tmp_path, monkeypatch):
         assert main.get(pid) == before
         old_source = before["photos"][0]["image"]
         assert client.get(old_source).headers["cache-control"] == "no-store"
+        photo_id = before["photos"][0]["id"]
+        box = dict(photo_id=photo_id, x=11, y=13, width=100, height=80)
+        assert client.put(path + "/source/crop", json={**box, "x": 99999}).status_code == 422
+        assert main.get(pid) == before
+
+        assert client.put(path + "/source/crop", json=box).status_code == 202
+        cropped = ready(pid)
+        assert not cropped["pieces"]
+        assert cropped["reference"] == before["reference"] and cropped["board"] == before["board"]
+        assert client.get(old_source).status_code == 404
+        assert client.put(path + "/source/crop", json=box).status_code == 409
+        cropped_source = cropped["photos"][0]["image"]
+        pixels = cv.imdecode(np.frombuffer(client.get(cropped_source).content, np.uint8), cv.IMREAD_COLOR)
+        np.testing.assert_array_equal(pixels, main.decode(photos)[13:93, 11:111])
+
         assert client.post(path + "/photos", files={"file": ("next.jpg", photos)}).status_code == 202
         replacement = ready(pid)
         assert len(replacement["photos"]) == 1
         assert not replacement["pieces"]
-        assert client.get(old_source).status_code == 404
+        assert client.get(cropped_source).status_code == 404
         with main.connect() as db:
             stored = db.execute("SELECT doc FROM projects WHERE id=?", (pid,)).fetchone()[0]
         assert "/source-images/" not in stored

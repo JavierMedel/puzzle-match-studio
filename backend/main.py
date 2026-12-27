@@ -414,6 +414,28 @@ def upload(pid: str, file: UploadFile = File()):
         launch(p, lambda images: stage_photo(p, image, images))
 
 
+class SourceCrop(BaseModel):
+    photo_id: str
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    width: int = Field(ge=16)
+    height: int = Field(ge=16)
+
+
+@app.put("/api/projects/{pid}/source/crop", status_code=202)
+def crop_source(pid: str, body: SourceCrop):
+    with lock:
+        exclusive(pid)
+        p = get(pid)
+        if not p["photos"] or p["photos"][0]["id"] != body.photo_id:
+            raise HTTPException(409, "The source image has changed. Select the crop again.")
+        image = read(p["photos"][0]["image"])
+        right, bottom = body.x + body.width, body.y + body.height
+        if right > image.shape[1] or bottom > image.shape[0]:
+            raise HTTPException(422, "The crop must fit inside the source image.")
+        launch(p, lambda images: stage_photo(p, image[body.y:bottom, body.x:right], images))
+
+
 @app.post("/api/projects/{pid}/source/segment", status_code=202)
 def segment_source(
     pid: str, method: str = Form(...), expected_count: int | None = Form(None, ge=1, le=50)

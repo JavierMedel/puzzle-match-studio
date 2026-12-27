@@ -17,6 +17,20 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 Open [the studio](http://127.0.0.1:8000) or [interactive API documentation](http://127.0.0.1:8000/docs). During frontend development, run `npm --prefix frontend run dev` in a second terminal. Vite proxies API and image requests to port 8000. All matching runs on the CPU. The installed app requires no network services or API keys.
 
+### Run over Wi-Fi
+
+1. On the computer hosting the app, follow the setup above through `npm --prefix frontend run build`. Keep the virtual environment active.
+2. Find the host computer's Wi-Fi IPv4 address. On Windows, run `ipconfig` and look for **IPv4 Address** under the connected **Wireless LAN adapter Wi-Fi**. On macOS or Linux, check the connected Wi-Fi network's details in system settings.
+3. From the repository root, start Uvicorn with that address in place of the loopback address. Replace `192.168.2.53` in this example with your host's Wi-Fi IPv4 address.
+
+   ```sh
+   python -m uvicorn backend.main:app --host 192.168.2.53 --port 8000
+   ```
+
+4. Keep the server running and open `http://192.168.2.53:8000` on a phone or computer connected to the same Wi-Fi. Use the address and port from your server command.
+
+If the page opens on the host but another device cannot connect, check that the host firewall allows inbound TCP traffic on the chosen port for your private network. Guest Wi-Fi networks may isolate devices from each other.
+
 ### Docker
 
 ```sh
@@ -30,6 +44,7 @@ Open the same studio URL. Compose persists projects in the `puzzle-data` volume.
 1. Open **Projects → New project**. Enter the physical dimensions in centimeters and the manufacturer's piece count. For a 1,000-piece Cobble Hill puzzle, enter **1000**. Upload a clear image of the complete artwork, avoiding box lettering and glare where possible.
 2. Review the detected crop. Before adding photographs, use **Project tools → Adjust reference corners** to mark the artwork's top-left, top-right, bottom-right and bottom-left corners. The solver preserves the rectified image at the resolution implied by these edges. The upload limit is 25 megapixels.
 3. Photograph up to 50 separated pieces against a plain, contrasting surface. Keep the surface visible around the image boundary. In **Source Image**, select **Take photo** to open the rear camera on supported mobile browsers, or upload an existing photo.
+   To trim the loaded photo, select **Crop source image**, drag around the area to keep, and select **Apply crop**. Leave room around each piece. Cropping clears segments and matches from that photo so you can segment it again.
 4. Select a numbered thumbnail. The inspector shows the rotated extraction, corresponding reference crop, similarity scores and up to five distinct locations. Select a rank to see its transformed contour on the canvas. Zoom, use the hand to pan, or switch to the **Pieces** layer.
 5. **Confirm** saves a placement. **Reject** removes the selected hypothesis. **Adjust placement** accepts coordinates and rotation, or click the canvas to choose a center, then confirm. Completion counts confirmed placements against the configured total.
 6. Use the tray filters for status, dominant color, texture, approximate straight edges and artwork half. Under **Project tools → Correct segmentation**, paint missing foreground or erase background and gaps. Applying a correction regenerates that photograph's pieces and clears its previous placements. Other photographs retain their piece IDs.

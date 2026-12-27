@@ -952,3 +952,4 @@ footer span {
 .source-controls select { border: 1px solid #d5dcd1; border-radius: 6px; padding: 5px; }
 .source-controls input { width: 4.5em; border: 1px solid #d5dcd1; border-radius: 6px; padding: 5px; }
 .source-count-notice { margin: 0; padding: 8px 16px; font-size: 13px; }
+.source-crop { cursor: crosshair; touch-action: none; }

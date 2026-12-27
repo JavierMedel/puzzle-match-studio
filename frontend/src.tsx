@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Upload,
   Camera,
+  Crop,
   Maximize,
   Focus,
   MousePointer2,
@@ -83,7 +84,7 @@ async function api(path: string, options?: RequestInit) {
   const r = await fetch("/api/projects" + path, options);
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));
-    throw Error(
+    throw Object.assign(Error(
       typeof d.detail === "string"
         ? d.detail
         : Array.isArray(d.detail)
@@ -93,7 +94,7 @@ async function api(path: string, options?: RequestInit) {
               return (labels[field] || field) + " — " + issue.msg;
             }).join(". ")
           : "Request failed (HTTP " + r.status + ").",
-    );
+    ), { status: r.status });
   }
   return r.json();
 }
@@ -653,6 +654,21 @@ function App() {
               </section>
               <InputCanvas key={p.photos[0]?.id ?? p.id} project={p} piece={q} blocked={!!blocked}
                 method={segmentationMethod} onMethodChange={setSegmentationMethod}
+                onCrop={(photo, box) => act(async () => {
+                  try {
+                    await api("/" + pid + "/source/crop", {
+                      method: "PUT", headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ photo_id: photo.id, ...box }),
+                    });
+                  } catch (error) {
+                    if (!(error instanceof Error) || !("status" in error) || error.status !== 405) throw error;
+                    const project: Project = await api("/" + pid);
+                    if (project.photos[0]?.id !== photo.id) throw Error("The source image has changed. Select the crop again.");
+                    const data = new FormData();
+                    data.append("file", await cropSourceImage(photo.image, box), "cropped-source.png");
+                    await api("/" + pid + "/photos", { method: "POST", body: data });
+                  }
+                })}
                 onSegment={expectedCount => {
                   const data = new FormData();
                   data.append("method", segmentationMethod);
@@ -1134,13 +1150,41 @@ function App() {
     </>
   );
 }
-function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegment, onMatch, onUpload, onCamera, onSelect }: {
+type CropBox = { x: number; y: number; width: number; height: number };
+
+async function cropSourceImage(url: string, box: CropBox) {
+  const response = await fetch(url);
+  if (!response.ok) throw Error("Could not load the source image.");
+  const bitmap = await createImageBitmap(await response.blob());
+  const canvas = document.createElement("canvas");
+  canvas.width = box.width;
+  canvas.height = box.height;
+  try {
+    const context = canvas.getContext("2d");
+    if (!context) throw Error("Could not open the crop preview.");
+    context.drawImage(bitmap, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
+  } finally {
+    bitmap.close();
+  }
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(Error("Could not save the cropped image."));
+    }, "image/png");
+  });
+}
+
+function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegment, onMatch, onCrop, onUpload, onCamera, onSelect }: {
   project: Project; piece?: Piece; blocked: boolean; onUpload: () => void; onSelect: (value: Piece) => void;
   method: string; onMethodChange: (value: string) => void; onMatch: () => void;
   onSegment: (expectedCount: string) => void; onCamera: () => void;
+  onCrop: (photo: Project["photos"][number], box: CropBox) => void;
 }) {
   const [highlight, showHighlight] = useState(true);
   const [size, setSize] = useState({url: "", width: 1, height: 1});
+  const [cropping, setCropping] = useState(false);
+  const [cropBox, setCropBox] = useState<CropBox>();
+  const cropStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const masks = useRef(new Map<string, ImageData>());
   const photo = project.photos.find(item => item.id === piece?.photo) ?? project.photos[0];
   const [expectedCount, setExpectedCount] = useState(String(photo?.expected_count ?? ""));
@@ -1151,6 +1195,25 @@ function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegmen
   const url = photo?.image ?? "";
   const segments = project.pieces.filter(item => item.photo === photo?.id);
   const imageList = JSON.stringify(showPhoto ? segments.map(v => v.image) : []);
+  function cropPoint(event: React.PointerEvent<SVGSVGElement>) {
+    const matrix = event.currentTarget.getScreenCTM();
+    if (!matrix) return;
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    return {
+      x: Math.round(Math.min(size.width, Math.max(0, point.x))),
+      y: Math.round(Math.min(size.height, Math.max(0, point.y))),
+    };
+  }
+  function resizeCrop(event: React.PointerEvent<SVGSVGElement>) {
+    const start = cropStart.current;
+    if (start?.pointerId !== event.pointerId) return;
+    const point = cropPoint(event);
+    if (!point) return;
+    setCropBox({
+      x: Math.min(start.x, point.x), y: Math.min(start.y, point.y),
+      width: Math.abs(start.x - point.x), height: Math.abs(start.y - point.y),
+    });
+  }
   useEffect(() => {
     let active = true;
     const cache = masks.current;
@@ -1174,11 +1237,18 @@ function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegmen
   return <section className="card input-panel">
     <div className="cardhead"><h2><Picture /> Source Image</h2>
       <div className="source-image-actions">
-        <button className="btn" disabled={blocked} onClick={onCamera}><Camera />Take photo</button>
-        <button className="btn" disabled={blocked} onClick={onUpload}><Upload />{photo ? "Replace source image" : "Upload source image"}</button>
+        {photo && <button className="btn" disabled={blocked || cropping || size.url !== url}
+          onClick={() => { setCropBox(undefined); setCropping(true); }}><Crop />Crop source image</button>}
+        <button className="btn" disabled={blocked || cropping} onClick={onCamera}><Camera />Take photo</button>
+        <button className="btn" disabled={blocked || cropping} onClick={onUpload}><Upload />{photo ? "Replace source image" : "Upload source image"}</button>
       </div>
     </div>
-    <div className="canvasbar source-controls">
+    {cropping && photo ? <div className="canvasbar source-controls">
+      <span>Drag around the area to keep.{segments.length > 0 && " Applying the crop clears this photo's segments and matches."}</span>
+      <button className="btn" disabled={blocked} onClick={() => setCropping(false)}>Cancel</button>
+      <button className="btn primary" disabled={blocked || !cropBox || cropBox.width < 16 || cropBox.height < 16}
+        onClick={() => { if (cropBox) onCrop(photo, cropBox); }}>Apply crop</button>
+    </div> : <div className="canvasbar source-controls">
       <label>Segmentation <select value={method} disabled={blocked} onChange={event => onMethodChange(event.target.value)}>
         <option value="opencv">OpenCV</option>
         <option value="ideogram">Ideogram 4.6 (local ComfyUI)</option>
@@ -1190,16 +1260,40 @@ function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegmen
         onClick={() => onSegment(method === "opencv" ? expectedCount : "")}>Segment pieces</button>
       {showPhoto && <button className={"overlay " + (highlight ? "yes" : "")} aria-pressed={highlight} onClick={() => showHighlight(!highlight)}><span/>Segments</button>}
       {photo?.pending_match && <button className="btn primary" disabled={blocked || !segments.length} onClick={onMatch}>Match pieces</button>}
-    </div>
-    {invalidCount && <p className="source-count-notice" role="status">Enter a whole number from 1 to 50.</p>}
-    {photo?.expected_count && photo.expected_count !== segments.length &&
+    </div>}
+    {!cropping && invalidCount && <p className="source-count-notice" role="status">Enter a whole number from 1 to 50.</p>}
+    {!cropping && photo?.expected_count && photo.expected_count !== segments.length &&
       <p className="source-count-notice" role="status">
         Found {segments.length} of {photo.expected_count} expected pieces. Review the segmentation.
       </p>}
     <div className="input-canvas">{photo ? <img key={url} src={url}
       onLoad={e => setSize({url, width:e.currentTarget.naturalWidth,height:e.currentTarget.naturalHeight})}
       alt="Uploaded photograph of loose puzzle pieces" /> : <p className="empty">Upload a photo of loose pieces to analyze.</p>}
-      {showPhoto && highlight && size.url === url &&
+      {cropping && size.url === url && <svg className="source-segments source-crop"
+        viewBox={`0 0 ${size.width} ${size.height}`} aria-label="Source image crop preview"
+        onPointerDown={event => {
+          if (blocked || event.button !== 0 || cropStart.current) return;
+          const point = cropPoint(event);
+          if (!point) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          cropStart.current = { ...point, pointerId: event.pointerId };
+          resizeCrop(event);
+        }}
+        onPointerMove={resizeCrop}
+        onPointerUp={event => {
+          resizeCrop(event);
+          if (cropStart.current?.pointerId === event.pointerId) cropStart.current = null;
+        }}
+        onLostPointerCapture={event => {
+          if (cropStart.current?.pointerId === event.pointerId) cropStart.current = null;
+        }}>
+        {cropBox && <>
+          <path fill="#10181088" fillRule="evenodd"
+            d={`M0 0H${size.width}V${size.height}H0Z M${cropBox.x} ${cropBox.y}h${cropBox.width}v${cropBox.height}h-${cropBox.width}Z`}/>
+          <rect {...cropBox} fill="none" stroke="white" strokeWidth={2} vectorEffect="non-scaling-stroke"/>
+        </>}
+      </svg>}
+      {!cropping && showPhoto && highlight && size.url === url &&
         <svg className="source-segments" viewBox={`0 0 ${size.width} ${size.height}`} aria-label="Detected piece segments"
           onClick={e => {
             const matrix = e.currentTarget.getScreenCTM();
