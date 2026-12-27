@@ -29,7 +29,7 @@ Open the same studio URL. Compose persists projects in the `puzzle-data` volume.
 
 1. Open **Projects → New project**. Enter the physical dimensions in centimeters and the manufacturer's piece count. For a 1,000-piece Cobble Hill puzzle, enter **1000**. Upload a clear image of the complete artwork, avoiding box lettering and glare where possible.
 2. Review the detected crop. Before adding photographs, use **Project tools → Adjust reference corners** to mark the artwork's top-left, top-right, bottom-right and bottom-left corners. The solver preserves the rectified image at the resolution implied by these edges. The upload limit is 25 megapixels.
-3. Select **Add pieces** and photograph up to 50 separated pieces against a plain, contrasting surface. Keep the surface visible around the image boundary. Mobile browsers can offer the rear camera through the capture input. Upload works on desktop and mobile.
+3. Photograph up to 50 separated pieces against a plain, contrasting surface. Keep the surface visible around the image boundary. In **Source Image**, select **Take photo** to open the rear camera on supported mobile browsers, or upload an existing photo.
 4. Select a numbered thumbnail. The inspector shows the rotated extraction, corresponding reference crop, similarity scores and up to five distinct locations. Select a rank to see its transformed contour on the canvas. Zoom, use the hand to pan, or switch to the **Pieces** layer.
 5. **Confirm** saves a placement. **Reject** removes the selected hypothesis. **Adjust placement** accepts coordinates and rotation, or click the canvas to choose a center, then confirm. Completion counts confirmed placements against the configured total.
 6. Use the tray filters for status, dominant color, texture, approximate straight edges and artwork half. Under **Project tools → Correct segmentation**, paint missing foreground or erase background and gaps. Applying a correction regenerates that photograph's pieces and clears its previous placements. Other photographs retain their piece IDs.
@@ -38,6 +38,8 @@ Open the same studio URL. Compose persists projects in the `puzzle-data` volume.
 Scores are heuristic similarities. A close runner-up or little texture marks a result uncertain. A uniform piece may have a plausible center and a poorly determined angle. The overlap warning uses area and solidity and can miss touching pieces of similar size. Printed box graphics, patterned backgrounds, perspective differences and repeated imagery can all reduce reliability.
 
 ## Implementation
+
+With OpenCV, you can enter the expected number of pieces in the source photo (1–50) before selecting **Segment pieces**. This prioritizes complete shapes inside the frame. Review the outlines before matching, especially if fewer pieces were found than expected.
 
 Upload a photo under **Source Image**, choose **OpenCV** or **Ideogram 4.6 (local ComfyUI)**, then click **Segment pieces**. ComfyUI must be running on `127.0.0.1:8188` with the models and nodes used by `AcademiaSD_Ideogram-4.6_Edit_Masked.json`. Set `PUZZLE_COMFY_ROOT` if your installation is outside `C:\ComfyUI_windows_portable\ComfyUI`. Review the outlines, correct the mask if needed, then click **Match pieces**. Matching uses the original photo pixels.
 

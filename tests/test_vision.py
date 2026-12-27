@@ -42,3 +42,16 @@ def test_perspective_crop():
     predicted = vision.corners(image)
     assert np.max(np.linalg.norm(points - predicted, axis=1)) < 6
     assert vision.rectify(image, predicted).mean() > 150
+
+
+def test_expected_count_prioritizes_complete_pieces():
+    image = np.full((240, 320, 3), 225, np.uint8)
+    cv.rectangle(image, (0, 10), (45, 100), (25, 60, 85), -1)
+    cv.circle(image, (160, 120), 24, (25, 60, 85), -1)
+    cv.circle(image, (235, 160), 7, (25, 60, 85), -1)
+
+    assert len(list(vision.segment(image))) == 3
+    [(_, box, _)] = list(vision.segment(image, expected_count=1))
+    x, y, width, height = box
+    assert x < 160 < x + width and y < 120 < y + height
+    assert len(list(vision.segment(image, expected_count=3))) == 2

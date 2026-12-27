@@ -230,8 +230,8 @@ def prioritize(candidates, filled):
     candidates.sort(key=lambda item: -item["score"])
 
 
-def batch(p, image, photo, images, manual=None, review=False):
-    extracted = list(vision.segment(image, manual))
+def batch(p, image, photo, images, manual=None, review=False, expected_count=None):
+    extracted = list(vision.segment(image, manual, expected_count))
     if len(extracted) > 50:
         raise ValueError(
             "More than 50 components found. Correct the mask or divide the photograph."
@@ -415,9 +415,13 @@ def upload(pid: str, file: UploadFile = File()):
 
 
 @app.post("/api/projects/{pid}/source/segment", status_code=202)
-def segment_source(pid: str, method: str = Form(...)):
+def segment_source(
+    pid: str, method: str = Form(...), expected_count: int | None = Form(None, ge=1, le=50)
+):
     if method not in {"opencv", "ideogram"}:
         raise HTTPException(422, "Unknown segmentation method.")
+    if method != "opencv" and expected_count is not None:
+        raise HTTPException(422, "Expected piece count is supported by OpenCV.")
     with lock:
         exclusive(pid)
         p = get(pid)
@@ -430,7 +434,8 @@ def segment_source(pid: str, method: str = Form(...)):
             jobs[pid].update(message=f"Segmenting with {'Ideogram 4.6' if method == 'ideogram' else 'OpenCV'}")
             mask = ideogram.segment(image) if method == "ideogram" else None
             p["pieces"] = []
-            batch(p, image, photo, images, manual=mask, review=True)
+            batch(p, image, photo, images, manual=mask, review=True, expected_count=expected_count)
+            photo["expected_count"] = expected_count
             photo["pending_match"] = bool(p["pieces"])
 
         launch(p, work)

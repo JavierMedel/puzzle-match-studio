@@ -83,7 +83,7 @@ def refine_silhouette(image, labels, component):
     return refined
 
 
-def recover_outline_seeds(image, mask):
+def recover_outline_seeds(image, mask, join_fragments=False):
     """Use closed edges to recover pale regions attached to a detected piece."""
     gray = cv.GaussianBlur(cv.cvtColor(image, cv.COLOR_BGR2GRAY), (3, 3), 0.7)
     kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (3, 3))
@@ -101,15 +101,18 @@ def recover_outline_seeds(image, mask):
             cv.fillPoly(enclosed, [contour - (x, y)], 1)
             covered = labels[region][enclosed > 0]
             ids, counts = np.unique(covered[covered > 0], return_counts=True)
-            if len(ids) != 1:
+            if not len(ids) or (len(ids) != 1 and not join_fragments):
                 continue
-            seed_area = stats[ids[0], cv.CC_STAT_AREA]
-            if 0.9 * seed_area <= area <= 1.65 * seed_area and counts[0] >= 0.75 * seed_area:
+            seed_areas = stats[ids, cv.CC_STAT_AREA]
+            if (
+                0.9 * seed_areas.sum() <= area <= 1.65 * seed_areas.sum()
+                and np.all(counts >= 0.75 * seed_areas)
+            ):
                 output[region][enclosed > 0] = 255
     return output
 
 
-def segment(image, manual=None):
+def segment(image, manual=None, expected_count=None):
     h, w = image.shape[:2]
     lab = cv.cvtColor(cv.GaussianBlur(image, (5, 5), 0), cv.COLOR_BGR2LAB).astype(
         np.float32
@@ -133,9 +136,21 @@ def segment(image, manual=None):
         mask = manual
     else:
         mask = cv.morphologyEx(mask, cv.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        mask = recover_outline_seeds(image, mask)
+        mask = recover_outline_seeds(image, mask, join_fragments=expected_count == 1)
     n, labels, stats, _ = cv.connectedComponentsWithStats(mask)
     ids = [i for i in range(1, n) if stats[i, 4] >= max(60, h * w * 0.00018)]
+    if manual is None and expected_count is not None:
+        ranked = []
+        for i in ids:
+            x, y, width, height, area = map(int, stats[i])
+            if min(x, y, w - x - width, h - y - height) == 0:
+                continue
+            component = np.uint8(labels[y:y + height, x:x + width] == i)
+            contours, _ = cv.findContours(component, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+            hull_area = cv.contourArea(cv.convexHull(max(contours, key=cv.contourArea)))
+            solidity = min(1, area / max(1, hull_area))
+            ranked.append((area * solidity ** 2, i))
+        ids = sorted(i for _, i in sorted(ranked, reverse=True)[:expected_count])
     median = np.median(stats[ids, 4]) if ids else 0
     for i in ids:
         x, y, b, d, area = map(int, stats[i])

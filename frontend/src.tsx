@@ -66,7 +66,7 @@ type Project = {
   corners: number[][];
   size: number[];
   pieces: Piece[];
-  photos: { id: string; image: string; pending_match?: boolean }[];
+  photos: { id: string; image: string; pending_match?: boolean; expected_count?: number | null }[];
   board?: string;
   filled?: string;
   job: {
@@ -651,15 +651,17 @@ function App() {
                   <small>{p.size.join(" × ")} px</small>
                 </div>
               </section>
-              <InputCanvas key={p.id} project={p} piece={q} blocked={!!blocked}
+              <InputCanvas key={p.photos[0]?.id ?? p.id} project={p} piece={q} blocked={!!blocked}
                 method={segmentationMethod} onMethodChange={setSegmentationMethod}
-                onSegment={() => {
+                onSegment={expectedCount => {
                   const data = new FormData();
                   data.append("method", segmentationMethod);
+                  if (expectedCount) data.append("expected_count", expectedCount);
                   return act(() => api("/" + pid + "/source/segment", { method: "POST", body: data }));
                 }}
                 onMatch={matchPieces}
-                onUpload={() => upload.current?.click()} onSelect={v => {
+                onUpload={() => upload.current?.click()}
+                onCamera={() => camera.current?.click()} onSelect={v => {
                 setId(v.id); O(true);
                 const match = candidateFor(v);
                 if (match && zoom > 1) zoomCanvas(zoom, true, match);
@@ -1132,15 +1134,19 @@ function App() {
     </>
   );
 }
-function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegment, onMatch, onUpload, onSelect }: {
+function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegment, onMatch, onUpload, onCamera, onSelect }: {
   project: Project; piece?: Piece; blocked: boolean; onUpload: () => void; onSelect: (value: Piece) => void;
   method: string; onMethodChange: (value: string) => void; onMatch: () => void;
-  onSegment: () => void;
+  onSegment: (expectedCount: string) => void; onCamera: () => void;
 }) {
   const [highlight, showHighlight] = useState(true);
   const [size, setSize] = useState({url: "", width: 1, height: 1});
   const masks = useRef(new Map<string, ImageData>());
   const photo = project.photos.find(item => item.id === piece?.photo) ?? project.photos[0];
+  const [expectedCount, setExpectedCount] = useState(String(photo?.expected_count ?? ""));
+  const count = Number(expectedCount);
+  const invalidCount = method === "opencv" && expectedCount !== "" &&
+    (!Number.isInteger(count) || count < 1 || count > 50);
   const showPhoto = !!photo;
   const url = photo?.image ?? "";
   const segments = project.pieces.filter(item => item.photo === photo?.id);
@@ -1167,17 +1173,29 @@ function InputCanvas({ project, piece, blocked, method, onMethodChange, onSegmen
   }, [imageList]);
   return <section className="card input-panel">
     <div className="cardhead"><h2><Picture /> Source Image</h2>
-      <button className="btn" disabled={blocked} onClick={onUpload}><Upload />{photo ? "Replace source image" : "Upload source image"}</button>
+      <div className="source-image-actions">
+        <button className="btn" disabled={blocked} onClick={onCamera}><Camera />Take photo</button>
+        <button className="btn" disabled={blocked} onClick={onUpload}><Upload />{photo ? "Replace source image" : "Upload source image"}</button>
+      </div>
     </div>
     <div className="canvasbar source-controls">
       <label>Segmentation <select value={method} disabled={blocked} onChange={event => onMethodChange(event.target.value)}>
         <option value="opencv">OpenCV</option>
         <option value="ideogram">Ideogram 4.6 (local ComfyUI)</option>
       </select></label>
-      <button className="btn" disabled={blocked || !photo} onClick={onSegment}>Segment pieces</button>
+      {method === "opencv" && <label>Expected pieces (optional) <input type="number"
+        min={1} max={50} step={1} value={expectedCount} disabled={blocked || !photo}
+        aria-invalid={invalidCount} onChange={event => setExpectedCount(event.target.value)} /></label>}
+      <button className="btn" disabled={blocked || !photo || invalidCount}
+        onClick={() => onSegment(method === "opencv" ? expectedCount : "")}>Segment pieces</button>
       {showPhoto && <button className={"overlay " + (highlight ? "yes" : "")} aria-pressed={highlight} onClick={() => showHighlight(!highlight)}><span/>Segments</button>}
       {photo?.pending_match && <button className="btn primary" disabled={blocked || !segments.length} onClick={onMatch}>Match pieces</button>}
     </div>
+    {invalidCount && <p className="source-count-notice" role="status">Enter a whole number from 1 to 50.</p>}
+    {photo?.expected_count && photo.expected_count !== segments.length &&
+      <p className="source-count-notice" role="status">
+        Found {segments.length} of {photo.expected_count} expected pieces. Review the segmentation.
+      </p>}
     <div className="input-canvas">{photo ? <img key={url} src={url}
       onLoad={e => setSize({url, width:e.currentTarget.naturalWidth,height:e.currentTarget.naturalHeight})}
       alt="Uploaded photograph of loose puzzle pieces" /> : <p className="empty">Upload a photo of loose pieces to analyze.</p>}
