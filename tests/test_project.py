@@ -55,6 +55,34 @@ def test_project_lifecycle(tmp_path, monkeypatch):
         ).is_success
         saved = main.get(pid)["pieces"][0]
         assert saved["status"] == "confirmed" and saved["candidates"][0]["angle"] == 30
+
+        eligible = [piece for piece in main.get(pid)["pieces"]
+                    if piece["status"] != "confirmed" and piece["candidates"]]
+        checked = []
+
+        def validate(image, reference, candidate):
+            checked.append(candidate.copy())
+            if len(checked) == 1:
+                raise main.muse.MuseVerdictError("No usable verdict.")
+            return {"status": "invalid", "reason": "Different artwork."}
+
+        monkeypatch.setattr(main.muse, "validate", validate)
+        assert len(eligible) >= 2
+        assert client.post(path + "/validate").json() == {"total": len(eligible)}
+        validated = ready(pid)
+        assert validated["job"]["done"] == len(eligible)
+        assert checked == [piece["candidates"][0] for piece in eligible]
+        by_id = {piece["id"]: piece for piece in validated["pieces"]}
+        assert "validation" not in by_id[q["id"]]["candidates"][0]
+        assert by_id[eligible[0]["id"]]["candidates"][0]["validation"]["status"] == "uncertain"
+        for piece in eligible[1:]:
+            candidates = by_id[piece["id"]]["candidates"]
+            assert candidates[0]["validation"]["status"] == "invalid"
+            assert all("validation" not in candidate for candidate in candidates[1:])
+            assert client.patch(
+                path + "/pieces/" + str(piece["id"]), json=dict(action="confirm", index=0)
+            ).status_code == 409
+
         assert client.patch(piece_path, json=dict(action="reject", index=0)).is_success
         assert len(main.get(pid)["pieces"][0]["candidates"]) == len(q["candidates"]) - 1
         assert client.post(

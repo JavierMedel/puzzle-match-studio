@@ -22,14 +22,16 @@ def segment(image):
     if not workflow.is_file():
         raise ValueError("Install the Ideogram 4.6 masked workflow or set PUZZLE_COMFY_ROOT.")
 
-    def request(path, payload=None):
+    def request(path, payload=None, content_type="application/json"):
         try:
-            req = Request(url + path, data=None if payload is None else json.dumps(payload).encode(),
-                          headers={"Content-Type": "application/json"})
+            req = Request(url + path, data=payload, headers={"Content-Type": content_type})
             with urlopen(req, timeout=20) as response:
                 return response.read()
         except HTTPError as exc:
-            error = json.loads(exc.read())
+            body = exc.read()
+            if path == "/upload/image":
+                raise ValueError(f"ComfyUI rejected the source image upload (HTTP {exc.code}).") from exc
+            error = json.loads(body)
             raise ValueError(f"ComfyUI rejected the Ideogram workflow: {error.get('node_errors') or error.get('error')}") from exc
         except (URLError, TimeoutError) as exc:
             raise ValueError("Could not reach local ComfyUI on port 8188.") from exc
@@ -43,8 +45,6 @@ def segment(image):
     scale = min(1, 1408 / max(width, height))
     dimensions = dict(width=max(16, round(width * scale / 16) * 16),
                       height=max(16, round(height * scale / 16) * 16))
-    source = root / "input" / f"puzzle-source-{uuid.uuid4().hex}.png"
-    graph["100"] = node("LoadImage", image=source.name)
     graph["24"] = node(
         "CLIPTextEncode", clip=["2", 0],
         text="Edit image 1 into a precise binary segmentation mask. Keep the exact original framing, positions and silhouettes. Make every physical jigsaw puzzle piece pure white, including all tabs, and make the entire table background, gaps and cast shadows pure black. No outlines, texture, artwork, labels or gray areas. Preserve every separate piece and its exact outline.",
@@ -56,25 +56,33 @@ def segment(image):
     graph["8"]["inputs"].update(dimensions, steps=12)
     graph["9"]["inputs"].update(dimensions)
     graph["105"] = node("PreviewImage", images=["11", 0])
-    request("/system_stats")
-    if not cv.imwrite(str(source), image):
-        raise ValueError("Could not stage the source image for ComfyUI.")
-    try:
-        job = json.loads(request("/prompt", {"prompt": graph}))["prompt_id"]
-        deadline = time.monotonic() + 600
-        while time.monotonic() < deadline:
-            result = json.loads(request("/history/" + job)).get(job)
-            if result is not None:
-                break
-            time.sleep(2)
-        else:
-            raise ValueError("Ideogram did not finish within 10 minutes.")
-        if "105" not in result.get("outputs", {}):
-            raise ValueError("Ideogram segmentation failed. Check the local ComfyUI job log.")
-        output = result["outputs"]["105"]["images"][0]
-        encoded = request("/view?" + urlencode(output))
-    finally:
-        source.unlink(missing_ok=True)
+    success, png = cv.imencode(".png", image)
+    if not success:
+        raise ValueError("Could not encode the source image for ComfyUI.")
+    boundary = uuid.uuid4().hex
+    filename = f"puzzle-source-{uuid.uuid4().hex}.png"
+    upload = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="type"\r\n\r\ntemp\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+        'Content-Type: image/png\r\n\r\n'
+    ).encode() + png.tobytes() + f"\r\n--{boundary}--\r\n".encode()
+    source = json.loads(request("/upload/image", upload, f"multipart/form-data; boundary={boundary}"))
+    source_path = "/".join(filter(None, (source["subfolder"], source["name"])))
+    graph["100"] = node("LoadImage", image=f"{source_path} [{source['type']}]")
+
+    job = json.loads(request("/prompt", json.dumps({"prompt": graph}).encode()))["prompt_id"]
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
+        result = json.loads(request("/history/" + job)).get(job)
+        if result is not None:
+            break
+        time.sleep(2)
+    else:
+        raise ValueError("Ideogram did not finish within 10 minutes.")
+    if "105" not in result.get("outputs", {}):
+        raise ValueError("Ideogram segmentation failed. Check the local ComfyUI job log.")
+    output = result["outputs"]["105"]["images"][0]
+    encoded = request("/view?" + urlencode(output))
 
     generated = cv.imdecode(np.frombuffer(encoded, np.uint8), cv.IMREAD_GRAYSCALE)
     if generated is None:

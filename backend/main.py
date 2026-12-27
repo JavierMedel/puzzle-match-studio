@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from scipy.optimize import milp, Bounds, LinearConstraint
 from scipy.sparse import lil_matrix
 
-from . import example, ideogram, vision
+from . import example, ideogram, muse, vision
 
 DATA = Path(os.getenv("PUZZLE_DATA", "data")).resolve()
 DATA.mkdir(exist_ok=True, parents=True)
@@ -28,6 +28,7 @@ ASSETS.mkdir(exist_ok=True)
 DB = DATA / "projects.db"
 pool = ThreadPoolExecutor(max_workers=1)
 lock = threading.RLock()
+muse_lock = threading.Lock()
 jobs = {}
 analyses = {}
 source_images = {}
@@ -149,7 +150,7 @@ def assign(p):
         (q, i, c)
         for q in free
         for i, c in enumerate(q["candidates"])
-        if c["score"] >= 0.47
+        if c["score"] >= 0.47 and c.get("validation", {}).get("status") != "invalid"
     ]
     if not options:
         return
@@ -537,6 +538,85 @@ class Decision(BaseModel):
     angle: float | None = None
 
 
+@app.post("/api/projects/{pid}/validate", status_code=202)
+def validate_tray(pid: str):
+    with lock:
+        exclusive(pid)
+        p = get(pid)
+        pieces = [q for q in p["pieces"] if q["candidates"] and q["status"] != "confirmed"]
+        if not pieces:
+            raise HTTPException(409, "The tray has no unconfirmed candidates to validate.")
+        if not muse_lock.acquire(blocking=False):
+            raise HTTPException(409, "Muse Glimmer is already validating candidates.")
+        job = dict(kind="validation", active=True, message="Starting AI validation",
+                   done=0, total=len(pieces))
+        jobs[pid] = job
+
+    def run():
+        try:
+            reference = read(p["reference"])
+            for number, piece in enumerate(pieces, start=1):
+                with lock:
+                    job["message"] = f"Validating piece {piece['id']:03d} ({number}/{len(pieces)})"
+                    image = read(piece["image"], cv.IMREAD_UNCHANGED)
+                candidate = piece["candidates"][0]
+                try:
+                    result = muse.validate(image, reference, candidate)
+                except muse.MuseVerdictError as exc:
+                    result = {"status": "uncertain", "reason": str(exc)}
+                with lock:
+                    candidate["validation"] = result
+                    publish_analysis(p)
+                    job["done"] = number
+            with lock:
+                invalid = sum(q["candidates"][0]["validation"]["status"] == "invalid" for q in pieces)
+                job.update(active=False, message=f"AI checked {len(pieces)} pieces. {invalid} invalid.")
+        except Exception as exc:
+            with lock:
+                job.update(active=False, error=True,
+                           message=f"AI validation stopped after {job['done']}/{job['total']} pieces. {exc}")
+        finally:
+            muse_lock.release()
+
+    pool.submit(run)
+    return {"total": len(pieces)}
+
+
+@app.post("/api/projects/{pid}/pieces/{number}/validate")
+def validate_candidate(pid: str, number: int):
+    if not muse_lock.acquire(blocking=False):
+        raise HTTPException(409, "Muse Glimmer is already validating a candidate.")
+    try:
+        with lock:
+            exclusive(pid)
+            p = get(pid)
+            piece = next((q for q in p["pieces"] if q["id"] == number), None)
+            if not piece or not piece["candidates"]:
+                raise HTTPException(404, "Candidate missing")
+            if piece["status"] == "confirmed":
+                raise HTTPException(409, "This piece is already confirmed.")
+            candidate = piece["candidates"][0]
+            image = read(piece["image"], cv.IMREAD_UNCHANGED)
+            reference = read(p["reference"])
+        try:
+            result = muse.validate(image, reference, candidate)
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        with lock:
+            exclusive(pid)
+            latest = get(pid)
+            current = next((q for q in latest["pieces"] if q["id"] == number), None)
+            if (latest["reference"] != p["reference"] or not current
+                    or current["image"] != piece["image"] or current["status"] == "confirmed"
+                    or not current["candidates"] or current["candidates"][0] != candidate):
+                raise HTTPException(409, "Candidate changed during validation. Run validation again.")
+            current["candidates"][0]["validation"] = result
+            publish_analysis(latest)
+        return result
+    finally:
+        muse_lock.release()
+
+
 @app.patch("/api/projects/{pid}/pieces/{number}")
 def decide(pid: str, number: int, body: Decision):
     with lock:
@@ -556,6 +636,9 @@ def decide(pid: str, number: int, body: Decision):
             if not 0 <= x < p["size"][0] or not 0 <= y < p["size"][1]:
                 raise HTTPException(422, "Center must be inside the artwork.")
             angle = body.angle if body.angle is not None else c["angle"]
+            changed = (x, y, angle % 360) != (c["x"], c["y"], c["angle"])
+            if not changed and c.get("validation", {}).get("status") == "invalid":
+                raise HTTPException(409, "Muse Glimmer marked this placement invalid.")
             M = cv.getRotationMatrix2D((c["x"], c["y"]), angle - c["angle"], 1)
             pts = (
                 np.float32(c["contour"]) @ M[:, :2].T
@@ -563,6 +646,8 @@ def decide(pid: str, number: int, body: Decision):
                 + [x - c["x"], y - c["y"]]
             )
             c.update(x=x, y=y, angle=angle % 360, contour=pts.tolist())
+            if changed:
+                c.pop("validation", None)
             q.update(selected=body.index, status="confirmed")
         else:
             raise HTTPException(422, "Choose confirm or reject")

@@ -41,6 +41,7 @@ type Match = {
   scale: number;
   score: number;
   contour: number[][];
+  validation?: { status: "valid" | "invalid" | "uncertain"; reason: string };
 };
 type Piece = {
   id: number;
@@ -70,6 +71,7 @@ type Project = {
   board?: string;
   filled?: string;
   job: {
+    kind?: string;
     active: boolean;
     message: string;
     error?: boolean;
@@ -112,7 +114,6 @@ function App() {
     [pid, setPid] = useState(""),
     [p, setP] = useState<Project>(),
     [id, setId] = useState(0),
-    [requestedIndex, setIdx] = useState(0),
     [modal, setModal] = useState(""),
     [error, err] = useState(""),
     [busy, setBusy] = useState(false),
@@ -184,22 +185,18 @@ function App() {
       clearTimeout(timer);
     };
   }, [pid]);
-  const [weakSuggestionsFor, showWeakSuggestionsFor] = useState<string>();
   const [minimumSimilarity, setMinimumSimilarity] = useState(0.47);
   const q = p?.pieces.find((v) => v.id === id) || p?.pieces[0];
-  const pieceKey = q && p ? p.id + "/" + q.id : undefined;
-  const hasViableMatch = (piece: Piece) =>
-    piece.status === "confirmed" || piece.candidates.some(candidate => candidate.score >= minimumSimilarity);
-  const canInspect = (piece: Piece, index: number) =>
-    (piece.status === "confirmed" && index === piece.selected) ||
-    piece.candidates[index]?.score >= minimumSimilarity ||
-    (piece === q && weakSuggestionsFor === pieceKey);
-  const idx = q && canInspect(q, requestedIndex)
-    ? requestedIndex
-    : (q?.candidates.findIndex((_, index) => canInspect(q, index)) ?? -1);
+  const candidateFor = (piece: Piece) =>
+    piece.candidates[piece.status === "confirmed" ? piece.selected : 0];
+  const hasViableMatch = (piece: Piece) => {
+    const candidate = candidateFor(piece);
+    return piece.status === "confirmed" || (candidate?.score >= minimumSimilarity &&
+      candidate.validation?.status !== "invalid");
+  };
+  const idx = q?.status === "confirmed" ? q.selected : 0;
   const c = q?.candidates[idx];
   useEffect(() => {
-    setIdx(q?.selected ?? 0);
     A(false);
   }, [q?.id, q?.selected, pid]);
   useEffect(() => {
@@ -266,7 +263,7 @@ function App() {
   const percent = p ? (100 * confirmed) / p.count : 0;
   const visible =
     p?.pieces.filter((v) => {
-      const m = v.candidates[v.selected];
+      const m = candidateFor(v);
       return (
         (status === "All" || v.status === status) &&
         (color === "All" || v.color === color) &&
@@ -288,9 +285,9 @@ function App() {
           ...(manual ? { x: pos[0], y: pos[1], angle: pos[2] } : {}),
         }),
       });
-      setIdx(0);
       A(false);
     });
+  const validateTray = () => act(() => api("/" + pid + "/validate", { method: "POST" }));
   return (
     <>
       <header>
@@ -516,7 +513,7 @@ function App() {
                       />
                     )}
                     {p.pieces.filter(v => v.id !== q?.id).concat(q ? [q] : []).map((v) => {
-                      const m = v.id === q?.id ? c : hasViableMatch(v) ? v.candidates[v.selected] : undefined;
+                      const m = v.id === q?.id ? c : hasViableMatch(v) ? candidateFor(v) : undefined;
                       if (!m) return null;
                       const selected = v.id === q?.id;
                       const anchor = m.contour
@@ -668,7 +665,7 @@ function App() {
                 onMatch={matchPieces}
                 onUpload={() => upload.current?.click()} onSelect={v => {
                 setId(v.id); O(true);
-                const match = v.candidates[v.selected];
+                const match = candidateFor(v);
                 if (match && zoom > 1) zoomCanvas(zoom, true, match);
               }} />
 
@@ -678,15 +675,18 @@ function App() {
                   <LocateFixed /> Match inspector
                 </h2>
                 {q && <span className="pill">Piece {tag(q.id)}</span>}
+                <button className="btn" onClick={validateTray}
+                  disabled={blocked || !p.pieces.some(piece => piece.status !== "confirmed" && piece.candidates.length)}>
+                  {p.job.kind === "validation" && p.job.active ? "Validating tray…" : "Validate with AI"}
+                </button>
               </div>
+              {p.job.kind === "validation" && !p.job.active && !p.job.error &&
+                <p className="outline-adjust" role="status">{p.job.message}</p>}
               <label className="outline-adjust pt-3">
                 Minimum similarity
                 <input type="range" min="-0.5" max="1" step="0.01"
                   value={minimumSimilarity}
-                  onChange={event => {
-                    setMinimumSimilarity(Number(event.target.value));
-                    showWeakSuggestionsFor(undefined);
-                  }} />
+                  onChange={event => setMinimumSimilarity(Number(event.target.value))} />
                 <output>{minimumSimilarity.toFixed(2)}</output>
               </label>
               {q && c ? (
@@ -706,26 +706,15 @@ function App() {
                       outlineWidth={outlineWidth} />
                   </div>
                   <div className="ranking">
-                    <h3>{hasViableMatch(q) ? "Candidate locations" : "Weak suggestions"}</h3>
-                    <div className="ranks">
-                      {q.candidates.map((v, i) => (
-                        <button
-                          className={idx === i ? "on" : ""}
-                          key={i}
-                          disabled={!canInspect(q, i)}
-                          onClick={() => {
-                            setIdx(i);
-                            A(false);
-                            O(true);
-                            if (zoom > 1) zoomCanvas(zoom, true, v);
-                          }}
-                        >
-                          #{i + 1}
-                          <b>{v.score.toFixed(2)}</b>
-                        </button>
-                      ))}
-                    </div>
-                    <small>Similarity score · higher is better</small>
+                    <h3>{q.status === "confirmed" ? "Confirmed placement" : "Candidate #1"}</h3>
+                    <small>Similarity {c.score.toFixed(2)}</small>
+                    {c.validation && (
+                      <p role="status" className={c.validation.status === "invalid" ? "warn" : undefined}>
+                        <strong>{c.validation.status === "invalid" ? "Invalid" :
+                          c.validation.status === "valid" ? "Valid" : "Uncertain"}</strong>
+                        {" ? "}{c.validation.reason}
+                      </p>
+                    )}
                     {q.warning && (
                       <p className="warn">
                         Possible overlap. Review the photo mask.
@@ -741,7 +730,7 @@ function App() {
                     <div>
                       <button
                         className="btn primary"
-                        disabled={blocked}
+                        disabled={blocked || (!manual && c.validation?.status === "invalid")}
                         onClick={() => decision("confirm")}
                       >
                         <Check /> Confirm
@@ -781,15 +770,10 @@ function App() {
                 </div>
               ) : (
                 <p className="empty">
-                  {awaitingMatch ? "Segmentation is ready for review. Match the pieces to find candidate locations." : q ? "No suggestion meets the minimum similarity." : "Select a piece to inspect its placement."}
+                  {awaitingMatch ? "Segmentation is ready for review. Match the pieces to find candidate locations." : q ? "This piece has no candidate." : "Select a piece to inspect its placement."}
                   {awaitingMatch && (
                     <button className="btn primary ml-3" disabled={blocked || !p.pieces.length} onClick={matchPieces}>
                       Match pieces
-                    </button>
-                  )}
-                  {!awaitingMatch && q && q.candidates.length > 0 && !hasViableMatch(q) && (
-                    <button className="btn ml-3" onClick={() => showWeakSuggestionsFor(pieceKey)}>
-                      Review weak suggestions
                     </button>
                   )}
                 </p>
@@ -868,7 +852,7 @@ function App() {
                 <div className="tiles">
                   {visible.map((v) => {
                     const inspecting = q?.id === v.id;
-                    const candidate = inspecting ? c : hasViableMatch(v) ? v.candidates[v.selected] : undefined;
+                    const candidate = inspecting ? c : hasViableMatch(v) ? candidateFor(v) : undefined;
                     return (
                     <button
                       className={"tile " + (q?.id === v.id ? "sel" : "")}
