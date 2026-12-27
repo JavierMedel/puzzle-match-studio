@@ -41,14 +41,6 @@ Scores are heuristic similarities. A close runner-up or little texture marks a r
 
 Upload a photo under **Source Image**, choose **OpenCV** or **Ideogram 4.6 (local ComfyUI)**, then click **Segment pieces**. ComfyUI must be running on `127.0.0.1:8188` with the models and nodes used by `AcademiaSD_Ideogram-4.6_Edit_Masked.json`. Set `PUZZLE_COMFY_ROOT` if your installation is outside `C:\ComfyUI_windows_portable\ComfyUI`. Review the outlines, correct the mask if needed, then click **Match pieces**. Matching uses the original photo pixels.
 
-In **Match inspector**, click **Validate with AI** to compare candidate #1 for every unconfirmed piece in the tray with the underlying artwork using Muse Glimmer. The app shows progress and records each verdict as it arrives. An **Invalid** result blocks confirmation of that placement. Use **Reject** to remove the candidate and inspect the next one. Validation results stay with the current source session.
-
-The validator expects a vision-enabled Muse Glimmer server at `http://127.0.0.1:18001`. Set `PUZZLE_MUSE_URL` before starting Puzzle CV to use a different endpoint. For llama.cpp, run this command from the Muse Glimmer model directory with its Q8_0 vision projector installed:
-
-```powershell
-.\runtime\llama-server.exe -m Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf --mmproj mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf --no-mmproj-offload -ngl 0 -c 4096 -np 1 --host 127.0.0.1 --port 18001
-```
-
 | Module | Responsibility |
 | --- | --- |
 | `backend/vision.py` | Reference quadrilateral detection, homography, segmentation, extraction, descriptor pyramid and candidate scoring |

@@ -41,7 +41,6 @@ type Match = {
   scale: number;
   score: number;
   contour: number[][];
-  validation?: { status: "valid" | "invalid" | "uncertain"; reason: string };
 };
 type Piece = {
   id: number;
@@ -71,7 +70,6 @@ type Project = {
   board?: string;
   filled?: string;
   job: {
-    kind?: string;
     active: boolean;
     message: string;
     error?: boolean;
@@ -191,8 +189,7 @@ function App() {
     piece.candidates[piece.status === "confirmed" ? piece.selected : 0];
   const hasViableMatch = (piece: Piece) => {
     const candidate = candidateFor(piece);
-    return piece.status === "confirmed" || (candidate?.score >= minimumSimilarity &&
-      candidate.validation?.status !== "invalid");
+    return piece.status === "confirmed" || candidate?.score >= minimumSimilarity;
   };
   const idx = q?.status === "confirmed" ? q.selected : 0;
   const c = q?.candidates[idx];
@@ -287,7 +284,6 @@ function App() {
       });
       A(false);
     });
-  const validateTray = () => act(() => api("/" + pid + "/validate", { method: "POST" }));
   return (
     <>
       <header>
@@ -675,13 +671,7 @@ function App() {
                   <LocateFixed /> Match inspector
                 </h2>
                 {q && <span className="pill">Piece {tag(q.id)}</span>}
-                <button className="btn" onClick={validateTray}
-                  disabled={blocked || !p.pieces.some(piece => piece.status !== "confirmed" && piece.candidates.length)}>
-                  {p.job.kind === "validation" && p.job.active ? "Validating tray…" : "Validate with AI"}
-                </button>
               </div>
-              {p.job.kind === "validation" && !p.job.active && !p.job.error &&
-                <p className="outline-adjust" role="status">{p.job.message}</p>}
               <label className="outline-adjust pt-3">
                 Minimum similarity
                 <input type="range" min="-0.5" max="1" step="0.01"
@@ -708,13 +698,6 @@ function App() {
                   <div className="ranking">
                     <h3>{q.status === "confirmed" ? "Confirmed placement" : "Candidate #1"}</h3>
                     <small>Similarity {c.score.toFixed(2)}</small>
-                    {c.validation && (
-                      <p role="status" className={c.validation.status === "invalid" ? "warn" : undefined}>
-                        <strong>{c.validation.status === "invalid" ? "Invalid" :
-                          c.validation.status === "valid" ? "Valid" : "Uncertain"}</strong>
-                        {" ? "}{c.validation.reason}
-                      </p>
-                    )}
                     {q.warning && (
                       <p className="warn">
                         Possible overlap. Review the photo mask.
@@ -730,7 +713,7 @@ function App() {
                     <div>
                       <button
                         className="btn primary"
-                        disabled={blocked || (!manual && c.validation?.status === "invalid")}
+                        disabled={blocked}
                         onClick={() => decision("confirm")}
                       >
                         <Check /> Confirm
